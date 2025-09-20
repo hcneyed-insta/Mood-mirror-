@@ -217,6 +217,11 @@ class ModernMoodMirror {
     this.streakCount = this.calculateStreak();
     this.stats = this.calculateStats();
     
+    // Voice recognition properties
+    this.isListening = false;
+    this.continuousListening = false;
+    this.recognition = null;
+    
     this.currentTheme = this.loadData('theme') || 'light';
     this.initializeTheme();
     
@@ -441,7 +446,25 @@ class ModernMoodMirror {
     const helpBtn = document.getElementById('helpBtn');
     const voiceBtn = document.getElementById('voiceBtn');
     if (helpBtn) helpBtn.addEventListener('click', () => this.showHelp());
-    if (voiceBtn) voiceBtn.addEventListener('click', () => this.startVoiceInput());
+    if (voiceBtn) {
+      voiceBtn.addEventListener('click', () => this.startVoiceInput());
+      // Long press for continuous listening
+      let pressTimer;
+      voiceBtn.addEventListener('mousedown', () => {
+        pressTimer = setTimeout(() => {
+          this.continuousListening = !this.continuousListening;
+          if (this.continuousListening) {
+            this.showToast('Continuous listening enabled! Click to stop.', 'info');
+            this.startVoiceInput();
+          } else {
+            this.showToast('Continuous listening disabled', 'info');
+            if (this.isListening) this.recognition.stop();
+          }
+        }, 1000);
+      });
+      voiceBtn.addEventListener('mouseup', () => clearTimeout(pressTimer));
+      voiceBtn.addEventListener('mouseleave', () => clearTimeout(pressTimer));
+    }
     
     document.addEventListener('keydown', (e) => this.handleKeyboardShortcuts(e));
   }
@@ -556,7 +579,19 @@ class ModernMoodMirror {
 
   randomizeMood() {
     const randomMood = MOODS[Math.floor(Math.random() * MOODS.length)];
+    const randomizeBtn = document.getElementById('randomizeBtn');
+    
+    // Add spin animation effect
+    if (randomizeBtn) {
+      randomizeBtn.style.transition = 'transform 0.3s ease';
+      randomizeBtn.style.transform = 'rotate(360deg)';
+      setTimeout(() => {
+        randomizeBtn.style.transform = 'rotate(0deg)';
+      }, 300);
+    }
+    
     this.selectMood(randomMood);
+    this.soundManager.playWithFeedback('chime', randomizeBtn);
   }
 
   clearMood() {
@@ -580,12 +615,29 @@ class ModernMoodMirror {
       this.elements.moodMeta.innerHTML = '';
     }
     
-    document.querySelectorAll('.mood-btn').forEach(btn => btn.classList.remove('active'));
-    this.playSound('toggle');
+    // Enhanced clear animation with staggered effect
+    document.querySelectorAll('.mood-btn').forEach((btn, index) => {
+      setTimeout(() => {
+        btn.classList.remove('active');
+        btn.style.transition = 'transform 0.1s ease';
+        btn.style.transform = 'scale(0.95)';
+        setTimeout(() => {
+          btn.style.transform = 'scale(1)';
+        }, 100);
+      }, index * 30);
+    });
+    
+    const clearBtn = document.getElementById('clearBtn');
+    this.soundManager.playWithFeedback('toggle', clearBtn);
   }
 
   saveMoodEntry() {
     if (!this.currentMood) {
+      const saveBtn = document.getElementById('saveBtn');
+      if (saveBtn) {
+        saveBtn.classList.add('error-feedback');
+        setTimeout(() => saveBtn.classList.remove('error-feedback'), 500);
+      }
       this.showToast('Please select a mood first, my love!', 'warning');
       this.playSound('error');
       return;
@@ -608,8 +660,15 @@ class ModernMoodMirror {
     this.streakCount = this.calculateStreak();
     this.updateUI();
     
+    // Enhanced success feedback
+    const saveBtn = document.getElementById('saveBtn');
+    if (saveBtn) {
+      saveBtn.classList.add('success-feedback');
+      setTimeout(() => saveBtn.classList.remove('success-feedback'), 500);
+    }
+    
     this.showToast('Your beautiful feelings saved with love! 💕', 'success');
-    this.playSound('success');
+    this.soundManager.playWithFeedback('success', saveBtn);
     
     if (this.elements.notesInput) {
       this.elements.notesInput.value = '';
@@ -831,17 +890,77 @@ class ModernMoodMirror {
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       this.recognition = new SpeechRecognition();
       this.recognition.continuous = false;
-      this.recognition.interimResults = false;
+      this.recognition.interimResults = true;
       this.recognition.lang = 'en-US';
+      this.recognition.maxAlternatives = 3;
 
+      // Enhanced result processing with confidence scoring
       this.recognition.onresult = (event) => {
-        const transcript = event.results[0].transcript.toLowerCase();
-        this.processSpeechInput(transcript);
+        let finalTranscript = '';
+        let interimTranscript = '';
+        
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+          if (event.results[i].isFinal) {
+            finalTranscript += event.results[i][0].transcript;
+          } else {
+            interimTranscript += event.results[i][0].transcript;
+          }
+        }
+        
+        if (finalTranscript) {
+          this.processSpeechInput(finalTranscript.toLowerCase().trim());
+        } else if (interimTranscript) {
+          // Show interim results for better UX
+          this.updateVoiceStatus(`Listening: "${interimTranscript.trim()}"`);
+        }
+      };
+
+      this.recognition.onstart = () => {
+        this.isListening = true;
+        this.updateVoiceButton(true);
+        this.updateVoiceStatus('Listening... Speak now!');
+      };
+
+      this.recognition.onend = () => {
+        this.isListening = false;
+        this.updateVoiceButton(false);
+        this.clearVoiceStatus();
       };
 
       this.recognition.onerror = (event) => {
-        this.showToast('Voice recognition error. Please try again, love.', 'warning');
+        this.isListening = false;
+        this.updateVoiceButton(false);
+        let errorMessage = 'Voice recognition error. Please try again, love.';
+        
+        switch(event.error) {
+          case 'no-speech':
+            errorMessage = 'No speech detected. Try speaking louder, my love.';
+            break;
+          case 'audio-capture':
+            errorMessage = 'Microphone not found. Please check your audio settings.';
+            break;
+          case 'not-allowed':
+            errorMessage = 'Microphone permission denied. Please allow microphone access.';
+            break;
+          case 'network':
+            errorMessage = 'Network error. Please check your connection.';
+            break;
+        }
+        
+        this.showToast(errorMessage, 'warning');
         this.playSound('error');
+        this.clearVoiceStatus();
+      };
+
+      // Auto-restart feature for continuous listening
+      this.recognition.onspeechend = () => {
+        if (this.continuousListening) {
+          setTimeout(() => {
+            if (this.continuousListening && !this.isListening) {
+              this.startVoiceInput();
+            }
+          }, 1000);
+        }
       };
     }
   }
@@ -853,45 +972,106 @@ class ModernMoodMirror {
       return;
     }
 
-    if (this.recognition) {
-      this.recognition.start();
-      this.showToast('Listening... Tell me how you\'re feeling, my love!', 'info');
-      this.playSound('notification');
-    } else {
+    if (!this.recognition) {
       this.showToast('Voice recognition not supported in your browser', 'warning');
+      this.playSound('error');
+      return;
+    }
+
+    if (this.isListening) {
+      // Stop listening if already active
+      this.recognition.stop();
+      this.continuousListening = false;
+      return;
+    }
+
+    try {
+      this.recognition.start();
+      this.playSound('notification');
+    } catch (error) {
+      console.error('Speech recognition start error:', error);
+      this.showToast('Failed to start voice recognition. Please try again.', 'error');
       this.playSound('error');
     }
   }
 
   processSpeechInput(transcript) {
+    console.log('Processing speech:', transcript);
+    
+    // Enhanced mood keywords with synonyms and phrases
     const moodKeywords = {
-      'happy': 'Happy',
-      'sad': 'Sad',
-      'angry': 'Angry',
-      'tired': 'Tired',
-      'calm': 'Calm',
-      'excited': 'Excited',
-      'anxious': 'Anxious',
-      'neutral': 'Neutral',
-      'good': 'Happy',
-      'bad': 'Sad',
-      'fine': 'Neutral',
-      'okay': 'Neutral'
+      'happy': ['happy', 'good', 'great', 'wonderful', 'joyful', 'cheerful', 'glad', 'pleased', 'delighted', 'content'],
+      'sad': ['sad', 'down', 'blue', 'depressed', 'unhappy', 'melancholy', 'sorrowful', 'gloomy', 'dejected'],
+      'angry': ['angry', 'mad', 'furious', 'irritated', 'annoyed', 'upset', 'frustrated', 'enraged', 'livid'],
+      'tired': ['tired', 'exhausted', 'weary', 'fatigued', 'drained', 'sleepy', 'worn out', 'beat'],
+      'calm': ['calm', 'peaceful', 'relaxed', 'serene', 'tranquil', 'composed', 'zen', 'centered'],
+      'excited': ['excited', 'thrilled', 'pumped', 'energetic', 'enthusiastic', 'hyped', 'elated'],
+      'anxious': ['anxious', 'nervous', 'worried', 'stressed', 'tense', 'uneasy', 'concerned', 'panicked'],
+      'neutral': ['neutral', 'okay', 'fine', 'alright', 'normal', 'meh', 'average', 'so-so']
     };
 
-    for (const [keyword, moodKey] of Object.entries(moodKeywords)) {
-      if (transcript.includes(keyword)) {
-        const mood = MOODS.find(m => m.key === moodKey);
-        if (mood) {
-          this.selectMood(mood);
-          this.showToast(`I heard "${moodKey}" - sending you love! 💕`, 'success');
-          this.playSound('success');
-          return;
+    // Check for exact mood matches first
+    let bestMatch = null;
+    let highestConfidence = 0;
+    
+    // Look for direct mood mentions
+    for (const [moodKey, keywords] of Object.entries(moodKeywords)) {
+      for (const keyword of keywords) {
+        if (transcript.includes(keyword)) {
+          const confidence = keyword.length / transcript.length;
+          if (confidence > highestConfidence) {
+            highestConfidence = confidence;
+            bestMatch = moodKey;
+          }
         }
       }
     }
+
+    // Look for phrases like "I feel...", "I'm feeling...", "I am..."
+    const feelingPhrases = [
+      /i feel (\w+)/,
+      /i'm feeling (\w+)/,
+      /i am (\w+)/,
+      /feeling (\w+)/,
+      /i'm (\w+)/
+    ];
+
+    for (const phrase of feelingPhrases) {
+      const match = transcript.match(phrase);
+      if (match && match[1]) {
+        const extractedWord = match[1];
+        for (const [moodKey, keywords] of Object.entries(moodKeywords)) {
+          if (keywords.includes(extractedWord)) {
+            bestMatch = moodKey;
+            highestConfidence = 0.9; // High confidence for structured phrases
+            break;
+          }
+        }
+        if (bestMatch) break;
+      }
+    }
+
+    // Find the mood and select it
+    if (bestMatch) {
+      const mood = MOODS.find(m => m.key.toLowerCase() === bestMatch.toLowerCase());
+      if (mood) {
+        this.selectMood(mood);
+        this.showToast(`I heard "${bestMatch}" - sending you love! 💕`, 'success');
+        this.playSound('success');
+        
+        // Auto-populate notes if there's additional context
+        const notes = transcript.replace(new RegExp(moodKeywords[bestMatch].join('|'), 'gi'), '').trim();
+        if (notes.length > 10 && this.elements.notesInput) {
+          this.elements.notesInput.value = notes.charAt(0).toUpperCase() + notes.slice(1);
+          this.updateCharCount(this.elements.notesInput.value);
+        }
+        return;
+      }
+    }
     
-    this.showToast('I didn\'t catch that, love. Try saying "I feel happy" or similar.', 'info');
+    // Provide helpful suggestions
+    const suggestions = ['happy', 'sad', 'excited', 'calm', 'tired'];
+    this.showToast(`I didn't catch that, love. Try saying "I feel ${suggestions[Math.floor(Math.random() * suggestions.length)]}" or similar.`, 'info');
     this.playSound('error');
   }
 
